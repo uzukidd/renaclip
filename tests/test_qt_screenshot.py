@@ -1,13 +1,14 @@
 """Real Qt controls with synthetic screenshots and a non-network executor."""
+import asyncio
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import unittest
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from PySide6.QtCore import QPoint, QRect, Qt, QUrl
 from PySide6.QtGui import QPixmap, QColor, QTextCharFormat
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
+from interfaces.screenshot_annotations import AnnotationBox, BOX_MARKER, split_annotation_answer
 from interfaces.screenshot_overlay import ScreenshotOverlay, safe_url, capture_desktop
 
 APP = QApplication.instance() or QApplication([])
@@ -92,6 +93,142 @@ class ScreenshotTests(unittest.TestCase):
         self.assertEqual(self.overlay.question_bounds, question)
         self.assertEqual(self.overlay.answer_direction, 'below')
         self.assertGreater(self.overlay.answer_bounds.top(), question.bottom())
+
+    def test_annotation_mode_sends_prompt_and_only_displays_prose(self):
+        self.select()
+        self.assertEqual(self.overlay.annotation_checkbox.text(), 'RenaBox')
+        self.assertEqual(self.overlay.annotation_checkbox.toolTip(), 'Mark objects with boxes on the screenshot.')
+        QTest.mouseClick(self.overlay.annotation_checkbox, Qt.MouseButton.LeftButton,
+                         pos=QPoint(8, self.overlay.annotation_checkbox.height() // 2))
+        self.assertTrue(self.overlay.annotation_checkbox.isChecked())
+        prose = 'Two cats: [Box 1](renaclip-box:1) and [Box 2](renaclip-box:2).'
+        reply = (prose + '\n' + BOX_MARKER + '\n{"boxes":['
+                 '{"id":1,"label":"Left cat","bbox":[50,70,220,280]},'
+                 '{"id":2,"bbox":[640,300,920,960]}]}')
+        send = AsyncMock(return_value=reply)
+        captured = []
+        future = Mock()
+
+        def submit(coro, on_result, on_error):
+            captured.append((asyncio.run(coro), on_result))
+            return future
+
+        with patch.object(self.executor, 'submit', side_effect=submit), \
+                patch('interfaces.screenshot_overlay.ScreenshotConversation') as conversation:
+            conversation.return_value.send = send
+            self.assertTrue(self.overlay.send_question('Find all cats'))
+            conversation.assert_called_once()
+            self.assertTrue(conversation.call_args.args[1].startswith('data:image/png;base64,'))
+        prompt = send.call_args.args[0]
+        self.assertIn('answer the user question in natural language', prompt)
+        self.assertIn('a short label in the language of the answer', prompt)
+        self.assertNotIn('in English', prompt)
+        self.assertIn(BOX_MARKER, prompt)
+        self.assertIn('[left,top,right,bottom]', prompt)
+        self.assertIn('[Box 1](renaclip-box:1)', prompt)
+        self.assertIn('"label"', prompt)
+        self.assertIn('relative to the attached screenshot crop', prompt)
+        self.assertTrue(prompt.endswith('Find all cats'))
+        self.assertIsNone(send.call_args.kwargs['on_delta'])
+        self.assertFalse(self.overlay.annotation_checkbox.isEnabled())
+        self.overlay.receive_delta(self.overlay.generation, reply[:reply.index('"boxes"') + 2])
+        self.assertTrue(self.overlay.waiting_visible)
+        self.assertEqual(self.overlay.answer_widget.toPlainText(), '')
+        result, receive = captured[0]
+        receive(result)
+        self.assertEqual(self.overlay.question_widget.toPlainText(), 'Find all cats')
+        browser = self.overlay.answer_widget
+        self.assertEqual(browser.toPlainText(), 'Two cats: Box 1 and Box 2.')
+        self.assertEqual(self.overlay.annotation_boxes, (
+            AnnotationBox(1, (50, 70, 220, 280), 'Left cat'),
+            AnnotationBox(2, (640, 300, 920, 960)),
+        ))
+        box_link = browser.document().find('Box 2')
+        self.assertEqual(box_link.charFormat().anchorHref(), 'renaclip-box:2')
+        box_link.setPosition(box_link.selectionStart() + 1)
+        APP.processEvents()
+        with patch('interfaces.screenshot_overlay.QDesktopServices.openUrl') as open_url:
+            QTest.mouseClick(browser.viewport(), Qt.MouseButton.LeftButton,
+                             pos=browser.cursorRect(box_link).center())
+            self.assertEqual(self.overlay._highlighted_box, 2)
+            self.overlay._open_link(QUrl('renaclip-box:999'))
+            self.assertEqual(self.overlay._highlighted_box, 2)
+            open_url.assert_not_called()
+        browser.selectAll()
+        self.assertEqual(browser.createMimeDataFromSelection().text(), prose)
+        self.assertTrue(self.overlay.annotation_checkbox.isEnabled())
+        self.assertTrue(self.overlay.annotation_status.isHidden())
+
+    def test_annotation_validation_and_no_result(self):
+        prefix = 'Found cats.\n' + BOX_MARKER + '\n'
+        answer, boxes = split_annotation_answer(prefix + '```json\n{"boxes":'
+            '[[0,1,1000,999],[0,1,1000,999],[false,0,20,20],[-1,0,1,2],'
+            '[100,0,90,30],[0,0,NaN,30],[0,0,1.5,4],[0,0,10,1001],[10,10,20,20]]}\n```')
+        self.assertEqual(answer, 'Found cats.')
+        self.assertEqual(boxes, (AnnotationBox(1, (0, 1, 1000, 999)), AnnotationBox(9, (10, 10, 20, 20))))
+        answer, boxes = split_annotation_answer(prefix + '{"boxes":['
+            '{"id":3,"label":"Left\\n cat\\u0000","bbox":[0,0,30,40]},'
+            '{"id":3,"bbox":[0,0,50,60]},'
+            '{"id":false,"bbox":[0,0,40,50]},'
+            '{"id":5,"label":42,"bbox":[40,50,60,70]}]}')
+        self.assertEqual(boxes, (AnnotationBox(3, (0, 0, 30, 40), 'Left cat'),
+                                 AnnotationBox(5, (40, 50, 60, 70))))
+        self.assertEqual(split_annotation_answer(prefix + '{"boxes":[]}'), (answer, ()))
+        self.assertEqual(split_annotation_answer(prefix + '{invalid'), (answer, None))
+        self.assertEqual(split_annotation_answer('{"boxes":[[0,0,10,10]]}'), ('', None))
+        self.select()
+        self.overlay.annotation_checkbox.setChecked(True)
+        self.overlay.send_question('Find cats')
+        self.overlay.receive_result(self.overlay.generation, prefix + '{invalid')
+        self.assertEqual(self.overlay.answer_widget.toPlainText(), answer)
+        self.assertEqual(self.overlay.annotation_status.text(), 'No valid box coordinates received.')
+        self.assertFalse(self.overlay.annotation_status.isHidden())
+        self.assertFalse(self.overlay.annotation_boxes)
+        self.overlay.begin_editing()
+        self.overlay.send_question('Find dogs')
+        self.overlay.receive_result(self.overlay.generation, 'No dogs.\n' + BOX_MARKER + '\n{"boxes":[]}')
+        self.assertTrue(self.overlay.annotation_status.isHidden())
+        self.assertEqual(self.overlay.answer_widget.toPlainText(), 'No dogs.')
+        self.assertFalse(self.overlay.annotation_boxes)
+
+    def test_annotation_paints_on_crop_and_moves_with_pin(self):
+        pixmap = QPixmap(1500, 1350)
+        pixmap.setDevicePixelRatio(1.5)
+        background = QColor('#334455')
+        pixmap.fill(background)
+        self.overlay.snapshot = pixmap
+        self.select()
+        self.overlay.annotation_checkbox.setChecked(True)
+        original = self.overlay._image_url()
+        self.overlay.send_question('Mark the cat')
+        reply = ('One cat.\n' + BOX_MARKER + '\n'
+                 '{"boxes":[{"id":1,"label":"Cat","bbox":[250,250,750,750]}]}')
+        self.overlay.receive_result(self.overlay.generation, reply)
+
+        def check_pixels():
+            capture = self.overlay.grab(self.overlay.bounds)
+            image = capture.toImage()
+            x = round(image.width() * 0.25)
+            y = image.height() // 2
+            outline = image.pixelColor(x, y)
+            self.assertGreater(outline.green() - outline.red(), 75)
+            self.assertEqual(image.pixelColor(x + 2, y), background)
+            self.assertEqual(image.pixelColor(image.width() // 2, y), background)
+            self.assertGreater(image.pixelColor(x + 1, round(image.height() * 0.25) - 1).green(), 130)
+
+        check_pixels()
+        self.assertTrue(self.overlay.pin_answer())
+        self.overlay.move(self.overlay.pos() + QPoint(30, 20))
+        check_pixels()
+        self.assertEqual(self.overlay._image_url(), original)
+        self.overlay._open_link(QUrl('renaclip-box:1'))
+        highlighted = self.overlay.grab(self.overlay.bounds).toImage()
+        outline = highlighted.pixelColor(round(highlighted.width() * 0.25), highlighted.height() // 2)
+        self.assertGreater(outline.red() - outline.blue(), 45)
+        self.overlay.begin_editing()
+        self.assertTrue(self.overlay.send_question('Mark dogs instead'))
+        self.assertFalse(self.overlay.annotation_boxes)
+        self.assertIsNone(self.overlay._highlighted_box)
 
     def test_progressive_markdown_and_caption(self):
         self.select()
