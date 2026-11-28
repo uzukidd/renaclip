@@ -251,6 +251,37 @@ class ChatWindowTests(unittest.TestCase):
         self.assertTrue(self.window.send_message() is False)  # input cleared
         self.send('new chain')
 
+    def test_copy_selection_when_reply_finishes(self):
+        self.addCleanup(APP.clipboard().clear)
+        APP.clipboard().setText('previous clipboard')
+        callbacks = self.send()
+        self.window._delta(self.window.generation, 'selected text')
+        self.window._flush_partial()
+        browser = self.window._reply_browser
+        browser.setFocus()
+        browser.selectAll()
+        APP.processEvents()
+        self.assertIs(APP.focusWidget(), browser)
+
+        callbacks['on_result']({'text': 'selected text and final answer', 'response_id': 'resp_1'})
+        APP.processEvents()
+        self.assertIs(APP.focusWidget(), browser)
+        QTest.keyClick(APP.focusWidget(), Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(APP.clipboard().text(), 'selected text')
+
+    def test_copy_after_clicking_into_inactive_chat(self):
+        self.addCleanup(APP.clipboard().clear)
+        browser = self.window._add_message({'role': 'assistant', 'text': '**Answer**'})
+        APP.processEvents()
+        APP.setActiveWindow(None)
+        APP.setActiveWindow(self.window)
+        browser.setFocus(Qt.FocusReason.MouseFocusReason)
+        browser.selectAll()
+        APP.processEvents()
+        self.assertIs(APP.focusWidget(), browser)
+        QTest.keyClick(APP.focusWidget(), Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(APP.clipboard().text(), '**Answer**')
+
     def test_final_reply_is_updated_even_when_streaming_text_is_selected(self):
         callbacks = self.send()
         self.window._delta(self.window.generation, 'partial')

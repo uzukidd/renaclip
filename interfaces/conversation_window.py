@@ -548,19 +548,10 @@ class ConversationWindow(QWidget):
         self.raise_()
         self.activateWindow()
         foreground_window(self.winId())
-        self._focus_chat_input()
-        # Native activation is queued. Set editor focus again once Qt receives
-        # WindowActivate instead of only recording an inactive window's focus.
-        QTimer.singleShot(0, self._focus_chat_input)
-
-    def _focus_chat_input(self):
-        if not self.disposed and self.isVisible() and self.isActiveWindow() and self.input.isEnabled():
+        # Qt remembers this focus target even if native activation is asynchronous.
+        # Only an explicit recall should move focus to the composer.
+        if self.input.isEnabled():
             self.input.setFocus(Qt.FocusReason.ShortcutFocusReason)
-
-    def changeEvent(self, event):
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
-            QTimer.singleShot(0, self._focus_chat_input)
 
     def choose_images(self):
         paths, _ = QFileDialog.getOpenFileNames(self, 'Add images', '', 'Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)')
@@ -694,8 +685,9 @@ class ConversationWindow(QWidget):
             self._render_timer.start()
 
     def _selection_changed(self):
-        if not self._rendering and hasattr(self, '_reply_browser') and not self._reply_browser.textCursor().hasSelection():
-            self._render_timer.start()
+        if self.pending and not self._rendering and self.sender() is getattr(self, '_reply_browser', None):
+            if not self._reply_browser.textCursor().hasSelection():
+                self._render_timer.start()
 
     def _flush_partial(self, force=False):
         if self.disposed or not hasattr(self, '_reply_browser'):
@@ -743,11 +735,14 @@ class ConversationWindow(QWidget):
         self.state['model'] = self.model_combo.currentText()
         self.state['reasoning_effort'] = self.effort_combo.currentText()
         self.state['web_search'] = self.web_search_checkbox.isChecked()
+        focused = self.focusWidget()
         self.request = None
         self._set_pending(False)
         self.status_label.setText('')
         self._save()
-        self.input.setFocus() if self.isVisible() else None
+        # Keep a message's keyboard focus so Ctrl+C still copies its selection.
+        if self.isActiveWindow() and focused in (None, self.stop_button):
+            self.input.setFocus()
 
     def _restore_draft(self):
         if self._turn:
