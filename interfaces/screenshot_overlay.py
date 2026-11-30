@@ -482,7 +482,7 @@ class ScreenshotOverlay(QWidget):
         self.update()
         image = self._image_url()
         annotate = self._annotation_requested
-        prompt = annotation_prompt(text) if annotate else text
+        prompt = annotation_prompt(text, model=self.provider.get('model')) if annotate else text
         # Wait for the complete annotated response so that even malformed or
         # split metadata never appears in the visible answer or clipboard.
         on_delta = None if annotate else lambda delta: self.executor.post(self.receive_delta, token, delta)
@@ -693,38 +693,64 @@ class ScreenshotOverlay(QWidget):
         painter.setFont(QFont(theme.FONT_FAMILY, 9))
         metrics = painter.fontMetrics()
         label_height = metrics.height() + 4
-        tags = []
-        # Paint the referenced box and its tag last, above overlapping boxes.
-        for box in sorted(self.annotation_boxes, key=lambda box: box.number == self._highlighted_box):
+        def box_rect(box):
             left, top, right, bottom = box.coordinates
-            rect = QRectF(crop.x() + left * sx, crop.y() + top * sy,
+            return QRectF(crop.x() + left * sx, crop.y() + top * sy,
                           (right - left) * sx, (bottom - top) * sy)
-            active = box.number == self._highlighted_box
-            color = QColor("#ffdc75" if active else "#48f28b")
-            if active:
-                tint = QColor(color)
-                tint.setAlpha(40)
-                painter.fillRect(rect, tint)
-            for stroke, width in ((QColor("#15251c"), 2.5), (color, 1.0)):
+
+        def draw_box(box, rect, color, *, selected=False):
+            for stroke, width in ((QColor(theme.BACKGROUND), 2.5), (color, 1.0)):
                 pen = QPen(stroke)
                 pen.setWidthF(width)
                 painter.setPen(pen)
                 painter.drawRect(rect)
             if crop.width() < 12 or crop.height() < label_height:
-                continue
+                return None
             text = f"#{box.number} {box.label}" if box.label else f"#{box.number}"
             text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, int(crop.width()) - 8)
             if not text:
-                continue
+                return None
             width = metrics.horizontalAdvance(text) + 8
             x = min(rect.left(), crop.right() - width)
             y = rect.top() - label_height if rect.top() - crop.top() >= label_height else rect.top()
-            tag = QRectF(x, min(y, crop.bottom() - label_height), width, label_height)
-            tags.append((tag, text, color))
-        for tag, text, color in tags:
+            text_color = theme.BACKGROUND if selected else theme.TEXT
+            return QRectF(x, min(y, crop.bottom() - label_height), width, label_height), text, color, text_color
+
+        def draw_tag(tag, text, color, text_color):
             painter.fillRect(tag, color)
-            painter.setPen(QColor("#15251c"))
+            painter.setPen(QColor(text_color))
             painter.drawText(tag.adjusted(4, 0, -4, 0), Qt.AlignmentFlag.AlignVCenter, text)
+
+        active = None
+        tags = []
+        for box in self.annotation_boxes:
+            rect = box_rect(box)
+            if box.number == self._highlighted_box:
+                active = box, rect
+            else:
+                tag = draw_box(box, rect, QColor(theme.ACCENT))
+                if tag is not None:
+                    tags.append(tag)
+        for tag in tags:
+            draw_tag(*tag)
+        if active is not None:
+            box, rect = active
+            # Use the same physical-to-logical mapping as the base screenshot.
+            # Restore the selected pixels after both the other outlines and tags.
+            source = self._physical_crop_bounds()
+            dx, dy = source.width() / crop.width(), source.height() / crop.height()
+            painter.drawPixmap(rect, self.snapshot, QRectF(
+                source.x() + (rect.x() - crop.x()) * dx,
+                source.y() + (rect.y() - crop.y()) * dy,
+                rect.width() * dx, rect.height() * dy,
+            ))
+            color = QColor(theme.ACCENT_LIGHT)
+            tint = QColor(color)
+            tint.setAlpha(40)
+            painter.fillRect(rect, tint)
+            tag = draw_box(box, rect, color, selected=True)
+            if tag is not None:
+                draw_tag(*tag)
         painter.restore()
 
     def paintEvent(self, event):

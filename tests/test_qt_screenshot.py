@@ -8,7 +8,8 @@ from PySide6.QtCore import QPoint, QRect, Qt, QUrl
 from PySide6.QtGui import QPixmap, QColor, QTextCharFormat
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
-from interfaces.screenshot_annotations import AnnotationBox, BOX_MARKER, split_annotation_answer
+from interfaces import theme
+from interfaces.screenshot_annotations import AnnotationBox, BOX_MARKER, annotation_prompt, split_annotation_answer
 from interfaces.screenshot_overlay import ScreenshotOverlay, safe_url, capture_desktop
 
 APP = QApplication.instance() or QApplication([])
@@ -159,6 +160,40 @@ class ScreenshotTests(unittest.TestCase):
         self.assertTrue(self.overlay.annotation_checkbox.isEnabled())
         self.assertTrue(self.overlay.annotation_status.isHidden())
 
+    def test_coordinate_formats_normalize_without_model_based_guessing(self):
+        prefix = 'Found cats.\n' + BOX_MARKER + '\n'
+        _, boxes = split_annotation_answer(prefix + '{"boxes":['
+            '{"id":1,"bbox":[100,200,400,500]},'
+            '{"id":2,"box_2d":[300,150,700,550]},'
+            '{"id":3,"bbox":[100,200,400,500],"box_2d":[200,100,500,400]}]}')
+        self.assertEqual(boxes, (AnnotationBox(1, (100, 200, 400, 500)),
+                                 AnnotationBox(2, (150, 300, 550, 700))))
+        _, boxes = split_annotation_answer(prefix + '{"coordinate_order":"yxyx","boxes":[[200,100,500,400]]}')
+        self.assertEqual(boxes, (AnnotationBox(1, (100, 200, 400, 500)),))
+        _, boxes = split_annotation_answer(prefix + '[{"box_2d":[300,150,700,550],"label":"Cat"}]')
+        self.assertEqual(boxes, (AnnotationBox(1, (150, 300, 550, 700), 'Cat'),))
+        self.assertEqual(split_annotation_answer(prefix + '{"coordinate_order":"unknown","boxes":[]}'),
+                         ('Found cats.', None))
+
+    def test_gemini_annotation_prompt_uses_native_field_and_order(self):
+        prompt = annotation_prompt('Find the cat', model='google/gemini-2.5-pro')
+        self.assertIn('"box_2d":[150,100,600,350]', prompt)
+        self.assertIn('[top,left,bottom,right]', prompt)
+        self.assertNotIn('"bbox"', prompt)
+        self.overlay.provider['model'] = 'gemini-2.5-pro'
+        self.select()
+        self.overlay.annotation_checkbox.setChecked(True)
+        def submit(coro, on_result, on_error):
+            on_result(asyncio.run(coro))
+            return Mock()
+        reply = 'Found the cat.\n' + BOX_MARKER + '\n{"boxes":[{"id":1,"box_2d":[300,150,700,550]}]}'
+        with patch.object(self.executor, 'submit', side_effect=submit), \
+                patch('interfaces.screenshot_overlay.ScreenshotConversation') as conversation:
+            conversation.return_value.send = AsyncMock(return_value=reply)
+            self.assertTrue(self.overlay.send_question('Find the cat'))
+            self.assertEqual(conversation.return_value.send.call_args.args[0], prompt)
+        self.assertEqual(self.overlay.annotation_boxes, (AnnotationBox(1, (150, 300, 550, 700)),))
+
     def test_annotation_validation_and_no_result(self):
         prefix = 'Found cats.\n' + BOX_MARKER + '\n'
         answer, boxes = split_annotation_answer(prefix + '```json\n{"boxes":'
@@ -211,10 +246,10 @@ class ScreenshotTests(unittest.TestCase):
             x = round(image.width() * 0.25)
             y = image.height() // 2
             outline = image.pixelColor(x, y)
-            self.assertGreater(outline.green() - outline.red(), 75)
+            self.assertGreater(outline.red() - outline.blue(), 45)
             self.assertEqual(image.pixelColor(x + 2, y), background)
             self.assertEqual(image.pixelColor(image.width() // 2, y), background)
-            self.assertGreater(image.pixelColor(x + 1, round(image.height() * 0.25) - 1).green(), 130)
+            self.assertEqual(image.pixelColor(x + 1, round(image.height() * 0.25) - 1), QColor(theme.ACCENT))
 
         check_pixels()
         self.assertTrue(self.overlay.pin_answer())
@@ -223,12 +258,39 @@ class ScreenshotTests(unittest.TestCase):
         self.assertEqual(self.overlay._image_url(), original)
         self.overlay._open_link(QUrl('renaclip-box:1'))
         highlighted = self.overlay.grab(self.overlay.bounds).toImage()
-        outline = highlighted.pixelColor(round(highlighted.width() * 0.25), highlighted.height() // 2)
-        self.assertGreater(outline.red() - outline.blue(), 45)
+        x = round(highlighted.width() * 0.25)
+        outline = highlighted.pixelColor(x, highlighted.height() // 2)
+        self.assertGreater(outline.green(), 100)
+        self.assertEqual(highlighted.pixelColor(x + 1, round(highlighted.height() * 0.25) - 1), QColor(theme.ACCENT_LIGHT))
         self.overlay.begin_editing()
         self.assertTrue(self.overlay.send_question('Mark dogs instead'))
         self.assertFalse(self.overlay.annotation_boxes)
         self.assertIsNone(self.overlay._highlighted_box)
+
+    def test_referenced_box_pixels_cover_overlapping_annotations_only(self):
+        self.select()
+        self.overlay.annotation_boxes = (
+            AnnotationBox(1, (200, 200, 800, 800)),
+            AnnotationBox(2, (500, 500, 900, 950), 'Overlapping'),
+        )
+
+        def grab():
+            return self.overlay.grab(self.overlay.bounds).toImage()
+
+        def pixel(image, x, y):
+            return image.pixelColor(round(image.width() * x), round(image.height() * y))
+
+        before = grab()
+        self.assertGreater(pixel(before, .50, .65).red(), 120)  # Box 2 outline
+        self.assertEqual(pixel(before, .51, .48), QColor(theme.ACCENT))  # Box 2 label
+        self.overlay._open_link(QUrl('renaclip-box:1'))
+        selected = grab()
+        expected = pixel(selected, .45, .65)  # Highlighted image with no overlap
+        self.assertEqual(pixel(selected, .50, .65), expected)
+        self.assertEqual(pixel(selected, .51, .48), expected)
+        self.assertEqual(pixel(selected, .90, .65), pixel(before, .90, .65))
+        self.overlay._highlighted_box = None
+        self.assertEqual(grab(), before)
 
     def test_progressive_markdown_and_caption(self):
         self.select()
