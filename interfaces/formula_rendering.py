@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass
 import json
+import math
 from pathlib import Path
 import re
 import base64
@@ -114,6 +115,16 @@ def markdown_math_delimiters(source: str):
     return protected
 
 
+def _raster_size(width, height, scale):
+    width, height = width * scale, height * scale
+    if not all(math.isfinite(value) and 0 < value <= 16384 for value in (width, height)):
+        raise ValueError("Invalid or oversized formula image")
+    pixels = max(1, round(width)), max(1, round(height))
+    if pixels[0] * pixels[1] > 16_000_000:
+        raise ValueError("Formula exceeds image budget")
+    return pixels
+
+
 def qt_compatible_svg(svg, pixels_per_unit):
     """Rasterize nested viewports only: Qt SVG Tiny skips nested SVG/clips.
 
@@ -126,8 +137,11 @@ def qt_compatible_svg(svg, pixels_per_unit):
     ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
     root = ET.fromstring(svg)
 
+    remaining_pixels = 16_000_000
+
     def flatten(parent):
-        for index, child in enumerate(list(parent)):
+        nonlocal remaining_pixels
+        for child in list(parent):
             if child.tag == "{" + namespace + "}path" and not child.get("d", "").strip():
                 # U+2061 FUNCTION APPLICATION is intentionally invisible.
                 parent.remove(child)
@@ -137,17 +151,19 @@ def qt_compatible_svg(svg, pixels_per_unit):
                 continue
             attrs = dict(child.attrib)
             width, height = float(attrs["width"]), float(attrs["height"])
-            if max(width, height) * pixels_per_unit > 16384:
+            image_width, image_height = _raster_size(width, height, pixels_per_unit)
+            remaining_pixels -= image_width * image_height
+            if remaining_pixels < 0:
                 raise ValueError("Nested formula exceeds image budget")
             child.attrib.pop("x", None)
             child.attrib.pop("y", None)
             # Explicit pixel dimensions prevent Qt from deriving a viewport
             # from the ex-sized parent; viewBox supplies the glyph coordinates.
-            child.set("width", str(max(1, round(width * pixels_per_unit))))
-            child.set("height", str(max(1, round(height * pixels_per_unit))))
-            image = QImage(max(1, round(width * pixels_per_unit)), max(1, round(height * pixels_per_unit)), QImage.Format.Format_ARGB32_Premultiplied)
-            if image.sizeInBytes() > 64 * 1024 * 1024:
-                raise ValueError("Nested formula exceeds image budget")
+            child.set("width", str(image_width))
+            child.set("height", str(image_height))
+            image = QImage(image_width, image_height, QImage.Format.Format_ARGB32_Premultiplied)
+            if image.isNull():
+                raise ValueError("Could not allocate nested formula image")
             image.fill(Qt.GlobalColor.transparent)
             renderer = QSvgRenderer(QByteArray(ET.tostring(child)))
             painter = QPainter(image)
@@ -217,13 +233,14 @@ class FormulaRenderer:
         # MathJax uses 1000 SVG units per em, matching the text font size.
         width = max(1, width_units * font_pixels / 1000)
         height = max(1, height_units * font_pixels / 1000)
-        if width * height * ratio * ratio > 16_000_000 or max(width, height) * ratio > 16384:
-            raise ValueError("Formula exceeds image budget")
+        image_width, image_height = _raster_size(width, height, ratio)
         compatible = qt_compatible_svg(svg, font_pixels * ratio / 1000)
         renderer = QSvgRenderer(QByteArray(compatible))
         if not renderer.isValid():
             raise ValueError("Invalid formula SVG")
-        image = QImage(max(1, round(width * ratio)), max(1, round(height * ratio)), QImage.Format.Format_ARGB32_Premultiplied)
+        image = QImage(image_width, image_height, QImage.Format.Format_ARGB32_Premultiplied)
+        if image.isNull():
+            raise ValueError("Could not allocate formula image")
         image.fill(Qt.GlobalColor.transparent)
         painter = QPainter(image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)

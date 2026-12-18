@@ -182,6 +182,24 @@ class ChatWindowTests(unittest.TestCase):
         self.assertGreater(long_bubble.width(), original)
         self.assertLess(short_bubble.width(), medium_bubble.width())
 
+    def test_replayed_history_result_commits_new_response_chain(self):
+        self.window.state['messages'] = [
+            {'role': 'user', 'text': 'old question', 'images': []},
+            {'role': 'assistant', 'text': 'old answer'},
+        ]
+        callbacks = self.send('continue')
+        replay = [{'role': 'user', 'content': [{'type': 'input_text', 'text': 'old question'}]},
+                  {'role': 'assistant', 'content': [{'type': 'output_text', 'text': 'old answer'}]},
+                  {'role': 'user', 'content': [{'type': 'input_text', 'text': 'continue'}]},
+                  {'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': 'continued'}]}]
+        callbacks['on_result']({'text': 'continued', 'response_id': 'resp_fresh',
+                                'replay_input': replay, 'use_history': True})
+        self.assertEqual(self.window.state['previous_response_id'], 'resp_fresh')
+        self.assertTrue(self.window.state['use_history'])
+        self.assertEqual(self.window.state['replay_input'], replay)
+        self.assertEqual(len(self.window.state['messages']), 4)
+        self.assertEqual(self.window.store.load()['previous_response_id'], 'resp_fresh')
+
     def test_failure_and_stop_restore_draft_without_committing(self):
         callbacks = self.send('draft')
         self.window._delta(self.window.generation, 'partial')
@@ -250,6 +268,37 @@ class ChatWindowTests(unittest.TestCase):
         self.window.clear_history()
         self.assertTrue(self.window.send_message() is False)  # input cleared
         self.send('new chain')
+
+    def test_copy_selection_when_reply_finishes(self):
+        self.addCleanup(APP.clipboard().clear)
+        APP.clipboard().setText('previous clipboard')
+        callbacks = self.send()
+        self.window._delta(self.window.generation, 'selected text')
+        self.window._flush_partial()
+        browser = self.window._reply_browser
+        browser.setFocus()
+        browser.selectAll()
+        APP.processEvents()
+        self.assertIs(APP.focusWidget(), browser)
+
+        callbacks['on_result']({'text': 'selected text and final answer', 'response_id': 'resp_1'})
+        APP.processEvents()
+        self.assertIs(APP.focusWidget(), browser)
+        QTest.keyClick(APP.focusWidget(), Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(APP.clipboard().text(), 'selected text')
+
+    def test_copy_after_clicking_into_inactive_chat(self):
+        self.addCleanup(APP.clipboard().clear)
+        browser = self.window._add_message({'role': 'assistant', 'text': '**Answer**'})
+        APP.processEvents()
+        APP.setActiveWindow(None)
+        APP.setActiveWindow(self.window)
+        browser.setFocus(Qt.FocusReason.MouseFocusReason)
+        browser.selectAll()
+        APP.processEvents()
+        self.assertIs(APP.focusWidget(), browser)
+        QTest.keyClick(APP.focusWidget(), Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(APP.clipboard().text(), '**Answer**')
 
     def test_final_reply_is_updated_even_when_streaming_text_is_selected(self):
         callbacks = self.send()

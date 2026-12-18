@@ -5,15 +5,17 @@ application's AsyncExecutor; the overlay never owns a thread or event loop.
 """
 import base64
 import hashlib
+import logging
 from uuid import uuid4
 from copy import deepcopy
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QPoint, QRect, QRectF, Qt, QTimer, Signal, QEvent, QThread, QUrl, QMimeData
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen, QPixmap, QTextDocument, QTextCursor, QTextImageFormat, QTextCharFormat, QTextOption, QRegion, QIcon, QTextFormat
-from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QTextBrowser, QWidget, QVBoxLayout, QHBoxLayout, QToolButton
+from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QTextBrowser, QWidget, QVBoxLayout, QHBoxLayout, QToolButton, QCheckBox
 
 from interfaces import theme
+from interfaces.screenshot_annotations import BOX_REFERENCE_PREFIX, COORDINATE_SCALE, annotation_prompt, split_annotation_answer
 from interfaces.screenshot_layout import place_question, place_answer
 from constants import RESOURCE_ROOT
 from interfaces.formula_rendering import FormulaRenderer, protect_formulas, markdown_math_delimiters
@@ -85,6 +87,19 @@ class AnswerBrowser(QTextBrowser):
         super().setPlainText(text)
 
     def setMarkdown(self, source):
+        # Tokenized Markdown is an intermediate state, never a display state.
+        updates_enabled = self.updatesEnabled()
+        self.setUpdatesEnabled(False)
+        try:
+            self._set_formula_markdown(source)
+        except Exception as error:
+            # Do not log model output or TeX, which can contain private text.
+            logging.warning("Could not format answer (%s); showing original text", type(error).__name__)
+            self.setPlainText(source)
+        finally:
+            self.setUpdatesEnabled(updates_enabled)
+
+    def _set_formula_markdown(self, source):
         self._markdown_source = source
         protected, formulas = protect_formulas(source)
         self.formula_sources.clear()
@@ -93,6 +108,8 @@ class AnswerBrowser(QTextBrowser):
         for formula in formulas:
             cursor = document.find(formula.marker)
             if cursor.isNull():
+                if formula.marker in document.toPlainText():
+                    raise ValueError("Formula marker was not selectable")
                 continue
             if not formula.complete:
                 cursor.insertText(formula.source)
@@ -252,6 +269,9 @@ class ScreenshotOverlay(QWidget):
         self.pending = self.sent = self.editing = False
         self.answer_visible = self.waiting_visible = False
         self.question = self.answer = ""
+        self.annotation_boxes = ()
+        self._highlighted_box = None
+        self._annotation_requested = False
         self.request = None
         self._closed = False
         self.is_pinned = False
@@ -263,6 +283,10 @@ class ScreenshotOverlay(QWidget):
         self.spinner = QTimer(self)
         self.spinner.setInterval(60)
         self.spinner.timeout.connect(self._spin)
+        self._answer_refresh = QTimer(self)
+        self._answer_refresh.setSingleShot(True)
+        self._answer_refresh.setInterval(60)
+        self._answer_refresh.timeout.connect(self._render_answer)
         self.question_bubble = QWidget(self)
         self.question_bubble.setObjectName("questionBubble")
         qlayout = QVBoxLayout(self.question_bubble)
@@ -270,7 +294,10 @@ class ScreenshotOverlay(QWidget):
         self.question_widget = QuestionEdit(self.question_bubble)
         self.question_widget.setPlaceholderText("Ask something...")
         self.question_widget.submit.connect(self.send_question)
-        qlayout.addWidget(self.question_widget)
+        qlayout.addWidget(self.question_widget, 1)
+        self.annotation_checkbox = QCheckBox("RenaBox", self.question_bubble)
+        self.annotation_checkbox.setToolTip("Mark objects with boxes on the screenshot.")
+        qlayout.addWidget(self.annotation_checkbox)
         self.pin_button = QToolButton(self)
         self.pin_button.setObjectName('capturePin')
         self.pin_button.setFixedSize(30, 30)
@@ -285,7 +312,7 @@ class ScreenshotOverlay(QWidget):
         glyph.setDevicePixelRatio(2)
         self.pin_button.setIcon(QIcon(glyph))
         self.pin_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.pin_button.setToolTip('Pin capture / 固定截图')
+        self.pin_button.setToolTip('Pin capture')
         self.pin_button.setStyleSheet(
             f'QToolButton {{background:{theme.SURFACE};border:1px solid {theme.ACCENT_LIGHT};border-radius:8px;padding:3px;}}'
             f'QToolButton:hover {{background:{theme.SURFACE_ACCENT};}}')
@@ -304,6 +331,10 @@ class ScreenshotOverlay(QWidget):
         self.header_spinner.hide()
         header.addWidget(self.header_spinner)
         alayout.addLayout(header)
+        self.annotation_status = QLabel("No valid box coordinates received.", self.answer_bubble)
+        self.annotation_status.setStyleSheet(f"color:{theme.TEXT_MUTED};")
+        self.annotation_status.hide()
+        alayout.addWidget(self.annotation_status)
         self.answer_widget = AnswerBrowser(self.answer_bubble)
         self.answer_widget.setOpenLinks(False)
         self.answer_widget.setOpenExternalLinks(False)
@@ -315,6 +346,9 @@ class ScreenshotOverlay(QWidget):
             QWidget#questionBubble {{background:{theme.SURFACE_ACCENT};border-radius:{theme.RADIUS}px;}}
             QWidget#answerBubble {{background:{theme.SURFACE};border-radius:{theme.RADIUS}px;}}
             QPlainTextEdit,QTextBrowser {{background:transparent;color:{theme.TEXT};border:0;selection-background-color:{theme.ACCENT};font-family:'{theme.FONT_FAMILY}';font-size:{theme.BODY_SIZE}px;}}
+            QCheckBox {{color:{theme.TEXT_MUTED};spacing:6px;}}
+            QCheckBox::indicator {{width:14px;height:14px;border:1px solid {theme.OUTLINE};border-radius:3px;}}
+            QCheckBox::indicator:checked {{background:{theme.ACCENT};border-color:{theme.ACCENT_LIGHT};}}
             QScrollBar:vertical {{background:{theme.SURFACE};width:{theme.SCROLLBAR_WIDTH}px;margin:0;}}
             QScrollBar::handle:vertical {{background:{theme.ACCENT};min-height:24px;border-radius:4px;}}
             QScrollBar::handle:vertical:hover {{background:{theme.ACCENT_LIGHT};}}
@@ -324,7 +358,8 @@ class ScreenshotOverlay(QWidget):
         self.question_bubble.hide()
         self.answer_bubble.hide()
         for child in (self.question_bubble, self.question_widget, self.question_widget.viewport(),
-                      self.answer_bubble, self.answer_caption, self.answer_widget, self.answer_widget.viewport(),
+                      self.annotation_checkbox, self.annotation_status, self.answer_bubble, self.answer_caption,
+                      self.answer_widget, self.answer_widget.viewport(),
                       self.answer_widget.verticalScrollBar(), self.header_spinner):
             child.installEventFilter(self)
 
@@ -353,11 +388,17 @@ class ScreenshotOverlay(QWidget):
             return False
         if self.bounds.contains(point):
             return False
+        self._answer_refresh.stop()
         self._cancel_request()
         self.generation += 1
         self.pending = self.sent = self.editing = False
         self.answer_visible = self.waiting_visible = False
         self.question = self.answer = ""
+        self.annotation_boxes = ()
+        self._highlighted_box = None
+        self._annotation_requested = False
+        self.annotation_checkbox.setEnabled(True)
+        self.annotation_status.hide()
         self.pin_button.hide()
         self.question_widget.clear()
         self.answer_widget.clear()
@@ -402,7 +443,7 @@ class ScreenshotOverlay(QWidget):
     def _place_panel(self):
         area = self._available()
         self._max_panel = QRect(area)
-        self.question_bounds = place_question(self.bounds, area)
+        self.question_bounds = place_question(self.bounds, area, height=120)
         self.answer_direction = None
         self.waiting_bounds, self.waiting_direction = place_answer(self.question_bounds, area, 36)
         self._place_pin_icon()
@@ -419,11 +460,13 @@ class ScreenshotOverlay(QWidget):
         self.pin_button.show()
         self.pin_button.raise_()
 
-    def cropped_screenshot(self):
+    def _physical_crop_bounds(self):
         ratio = self.snapshot.devicePixelRatio()
-        physical = QRect(round(self.bounds.x() * ratio), round(self.bounds.y() * ratio),
-                         round(self.bounds.width() * ratio), round(self.bounds.height() * ratio))
-        return self.snapshot.copy(physical)
+        return QRect(round(self.bounds.x() * ratio), round(self.bounds.y() * ratio),
+                     round(self.bounds.width() * ratio), round(self.bounds.height() * ratio))
+
+    def cropped_screenshot(self):
+        return self.snapshot.copy(self._physical_crop_bounds())
 
     def _image_url(self):
         # Snapshot and crop are logical; crop QPixmap.copy requires physical pixels.
@@ -442,6 +485,11 @@ class ScreenshotOverlay(QWidget):
         self.question = text
         self.question_widget.setPlainText(text)
         self.question_widget.setReadOnly(True)
+        self._annotation_requested = self.annotation_checkbox.isChecked()
+        self.annotation_checkbox.setEnabled(False)
+        self.annotation_boxes = ()
+        self._highlighted_box = None
+        self.annotation_status.hide()
         self.answer = ""
         self.answer_widget.clear()
         self.answer_bubble.hide()
@@ -454,9 +502,14 @@ class ScreenshotOverlay(QWidget):
         self._update_pin_mask()
         self.update()
         image = self._image_url()
+        annotate = self._annotation_requested
+        prompt = annotation_prompt(text, model=self.provider.get('model')) if annotate else text
+        # Wait for the complete annotated response so that even malformed or
+        # split metadata never appears in the visible answer or clipboard.
+        on_delta = None if annotate else lambda delta: self.executor.post(self.receive_delta, token, delta)
         async def request():
             conversation = ScreenshotConversation(self.provider, image)
-            return await conversation.send(text, on_delta=lambda delta: self.executor.post(self.receive_delta, token, delta))
+            return await conversation.send(prompt, on_delta=on_delta)
         coro = request()
         try:
             self.request = self.executor.submit(coro,
@@ -468,15 +521,17 @@ class ScreenshotOverlay(QWidget):
         return True
 
     def receive_delta(self, token, text):
-        if token != self.generation or not self.pending:
+        if token != self.generation or not self.pending or self._annotation_requested:
             return
         if self._closed:
             return
         self.answer += text
         if self.answer.strip():
-            self.answer_visible, self.waiting_visible = True, False
-            self._render_answer()
-        self.update()
+            if not self.answer_visible:
+                self.answer_visible, self.waiting_visible = True, False
+                self._render_answer()
+            elif not self._answer_refresh.isActive():
+                self._answer_refresh.start()
 
     def receive_result(self, token, text):
         if token != self.generation or not self.pending:
@@ -486,7 +541,15 @@ class ScreenshotOverlay(QWidget):
         if not str(text or "").strip():
             self.receive_error(token, RuntimeError("Empty answer"))
             return
-        self.answer = str(text)
+        answer = str(text)
+        if self._annotation_requested:
+            answer, boxes = split_annotation_answer(answer)
+            self.annotation_boxes = boxes or ()
+            if not answer:
+                answer = "The model did not return a text answer. Please try again."
+            self.annotation_status.setVisible(boxes is None)
+        self.answer = answer
+        self.annotation_checkbox.setEnabled(True)
         self.pending, self.sent, self.editing = False, True, False
         self.answer_visible, self.waiting_visible = True, False
         self.request = None
@@ -505,17 +568,21 @@ class ScreenshotOverlay(QWidget):
         self.editing = self.answer_visible = True
         self.request = None
         self.question_widget.setReadOnly(False)
+        self.annotation_checkbox.setEnabled(True)
         self.spinner.stop()
         self._render_answer()
         self.update()
 
     def _render_answer(self):
+        self._answer_refresh.stop()
         bar = self.answer_widget.verticalScrollBar()
         old_value, at_bottom = bar.value(), bar.value() >= bar.maximum() - 2
         self.answer_widget.setMarkdown(self.answer)
         document = self.answer_widget.document()
         document.setTextWidth(max(1, self.question_bounds.width() - 2 * theme.CONTENT_PADDING - theme.SCROLLBAR_WIDTH - 8))
         desired = int(document.size().height()) + 2 * theme.CONTENT_PADDING + 34
+        if not self.annotation_status.isHidden():
+            desired += self.annotation_status.sizeHint().height() + theme.SPACING
         self.answer_bounds, self.answer_direction = place_answer(
             self.question_bounds, self._max_panel, max(90, desired), preferred_direction=self.answer_direction)
         self.answer_bubble.setGeometry(self.answer_bounds)
@@ -564,7 +631,14 @@ class ScreenshotOverlay(QWidget):
         return True
 
     def _open_link(self, url):
-        if safe_url(url.toString()):
+        destination = url.toString()
+        if destination.startswith(BOX_REFERENCE_PREFIX):
+            box = next((box for box in self.annotation_boxes if box.reference == destination), None)
+            if box is not None:
+                self._highlighted_box = box.number
+                self.update(self.bounds)
+            return
+        if safe_url(destination):
             QDesktopServices.openUrl(url)
 
     def eventFilter(self, watched, event):
@@ -589,7 +663,7 @@ class ScreenshotOverlay(QWidget):
                 # Keep browser focus for text selection, but reopen question editing.
                 self.editing = True
                 self.question_widget.setReadOnly(False)
-                if watched not in (self.answer_widget, self.answer_widget.viewport()):
+                if watched not in (self.answer_widget, self.answer_widget.viewport(), self.annotation_checkbox):
                     self.question_widget.setFocus()
         return super().eventFilter(watched, event)
 
@@ -632,6 +706,77 @@ class ScreenshotOverlay(QWidget):
         self.header_spinner.update()
         self.update()
 
+    def _paint_annotations(self, painter):
+        if not self.annotation_boxes:
+            return
+        crop = QRectF(self.bounds)
+        sx, sy = crop.width() / COORDINATE_SCALE, crop.height() / COORDINATE_SCALE
+        painter.save()
+        painter.setClipRect(crop)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setFont(QFont(theme.FONT_FAMILY, 9))
+        metrics = painter.fontMetrics()
+        label_height = metrics.height() + 4
+        def box_rect(box):
+            left, top, right, bottom = box.coordinates
+            return QRectF(crop.x() + left * sx, crop.y() + top * sy,
+                          (right - left) * sx, (bottom - top) * sy)
+
+        def draw_box(box, rect, color, *, selected=False):
+            for stroke, width in ((QColor(theme.BACKGROUND), 2.5), (color, 1.0)):
+                pen = QPen(stroke)
+                pen.setWidthF(width)
+                painter.setPen(pen)
+                painter.drawRect(rect)
+            if crop.width() < 12 or crop.height() < label_height:
+                return None
+            text = f"#{box.number} {box.label}" if box.label else f"#{box.number}"
+            text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, int(crop.width()) - 8)
+            if not text:
+                return None
+            width = metrics.horizontalAdvance(text) + 8
+            x = min(rect.left(), crop.right() - width)
+            y = rect.top() - label_height if rect.top() - crop.top() >= label_height else rect.top()
+            text_color = theme.BACKGROUND if selected else theme.TEXT
+            return QRectF(x, min(y, crop.bottom() - label_height), width, label_height), text, color, text_color
+
+        def draw_tag(tag, text, color, text_color):
+            painter.fillRect(tag, color)
+            painter.setPen(QColor(text_color))
+            painter.drawText(tag.adjusted(4, 0, -4, 0), Qt.AlignmentFlag.AlignVCenter, text)
+
+        active = None
+        tags = []
+        for box in self.annotation_boxes:
+            rect = box_rect(box)
+            if box.number == self._highlighted_box:
+                active = box, rect
+            else:
+                tag = draw_box(box, rect, QColor(theme.ACCENT))
+                if tag is not None:
+                    tags.append(tag)
+        for tag in tags:
+            draw_tag(*tag)
+        if active is not None:
+            box, rect = active
+            # Use the same physical-to-logical mapping as the base screenshot.
+            # Restore the selected pixels after both the other outlines and tags.
+            source = self._physical_crop_bounds()
+            dx, dy = source.width() / crop.width(), source.height() / crop.height()
+            painter.drawPixmap(rect, self.snapshot, QRectF(
+                source.x() + (rect.x() - crop.x()) * dx,
+                source.y() + (rect.y() - crop.y()) * dy,
+                rect.width() * dx, rect.height() * dy,
+            ))
+            color = QColor(theme.ACCENT_LIGHT)
+            tint = QColor(color)
+            tint.setAlpha(40)
+            painter.fillRect(rect, tint)
+            tag = draw_box(box, rect, color, selected=True)
+            if tag is not None:
+                draw_tag(*tag)
+        painter.restore()
+
     def paintEvent(self, event):
         painter = QPainter(self)
         if not self.is_pinned:
@@ -640,10 +785,11 @@ class ScreenshotOverlay(QWidget):
         elif self.waiting_visible:
             painter.fillRect(self.waiting_bounds, QColor(theme.SURFACE))
         if not self.bounds.isEmpty():
-            source = QRectF(self.bounds.x() * self.snapshot.devicePixelRatio(), self.bounds.y() * self.snapshot.devicePixelRatio(), self.bounds.width() * self.snapshot.devicePixelRatio(), self.bounds.height() * self.snapshot.devicePixelRatio())
+            source = QRectF(self._physical_crop_bounds())
             painter.drawPixmap(QRectF(self.bounds), self.snapshot, source)
             painter.setPen(QPen(QColor(theme.ACCENT), theme.SELECTION_WIDTH))
             painter.drawRect(self.bounds)
+            self._paint_annotations(painter)
         if self.pending:
             # Paint in parent only outside child bubbles; header spinner is painted via overlay above children.
             if self.waiting_visible:
@@ -663,6 +809,7 @@ class ScreenshotOverlay(QWidget):
 
     def closeEvent(self, event):
         if not self._closed:
+            self._answer_refresh.stop()
             self._closed = True
             self.generation += 1
             self._cancel_request()

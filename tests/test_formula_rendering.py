@@ -2,6 +2,7 @@
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import unittest
+from unittest.mock import patch
 import base64
 import json
 import xml.etree.ElementTree as ET
@@ -84,6 +85,24 @@ class FormulaTests(unittest.TestCase):
         finally:
             qInstallMessageHandler(previous)
         self.assertEqual(warnings, [])
+
+    def test_unexpected_formula_error_leaves_no_internal_markers(self):
+        source = r"**\(x\)** and \[\frac{1}{2}\]"
+        with patch.object(self.browser.formula_renderer, 'render', side_effect=KeyError('svg')):
+            with self.assertLogs(level='WARNING'):
+                self.browser.setMarkdown(source)
+        self.assertEqual(self.browser.toPlainText(), source)
+        self.assertFalse(self.browser.formula_sources)
+        self.assertTrue(self.browser.updatesEnabled())
+        self.browser.setMarkdown(r"Recovered: \(x\)")
+        self.assertEqual(len(images(self.browser.document())), 1)
+
+    def test_oversized_nested_svg_rejected_before_allocating(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg"><svg width="15000" height="15000"/></svg>'
+        with patch('interfaces.formula_rendering.QImage') as allocator:
+            with self.assertRaisesRegex(ValueError, 'image budget'):
+                qt_compatible_svg(svg, 1)
+            allocator.assert_not_called()
 
     def test_streaming_incomplete_formula_is_protected_then_renders(self):
         partial = r"\[\begin{bmatrix}" + "\nx_i \\\n" + "---\ny_i"
