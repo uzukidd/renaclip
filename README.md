@@ -115,7 +115,7 @@ Switch between **Gemini** and **OpenAI** backends. Each section shows the releva
 
 Enable **Screenshot Q&A** in **Settings** and save. Press the configured hotkey modifier plus `0` (for example, `Ctrl+Shift+0`) to start it. 
 
-![image-20260906120554904](README.assets/image-20260906120554904.png)
+![image-20261219003241171](README.assets/image-20261219003241171.png)
 
 ---
 
