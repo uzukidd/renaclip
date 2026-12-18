@@ -137,6 +137,29 @@ async def _close(resource: Any) -> None:
             pass
 
 
+def _previous_response_unavailable(error: Exception, response_id: str) -> bool:
+    """Only retry an explicit missing/expired previous response error."""
+    status = getattr(error, "status_code", None)
+    if status not in (400, 404, 410):
+        return False
+    body = getattr(error, "body", None)
+    detail = body.get("error", body) if isinstance(body, dict) else None
+    parts = []
+    if isinstance(detail, dict):
+        parts.extend(str(detail.get(key) or "") for key in ("param", "code", "type", "message"))
+    elif detail is not None:
+        parts.append(str(detail))
+    parts.append(str(error))
+    message = " ".join(parts).lower()
+    mentions_id = ("previous_response_id" in message or "previous response" in message or
+                   "previous_response" in message or response_id.lower() in message)
+    unavailable = any(term in message for term in (
+        "not found", "expired", "does not exist", "no longer exists",
+        "invalid response id", "unknown response id", "not available", "unavailable",
+    ))
+    return mentions_id and unavailable
+
+
 def _final_text(response: Any) -> str:
     text = _get(response, "output_text")
     if isinstance(text, str) and text.strip():
@@ -218,12 +241,15 @@ async def request_chat(provider: dict, text: str, images: list[dict],
             body = getattr(error, 'body', None)
             detail = json.dumps(body, ensure_ascii=False) if body is not None else str(error)
             detail = detail.lower()
-            # Retry only this explicit, pre-stream transport limitation. Other
-            # errors and partial generations must never trigger duplicate turns.
-            if (getattr(error, 'status_code', None) == 400 and previous_response_id
-                    and not use_history and history is not None
-                    and 'previous_response_id' in detail and 'websocket' in detail
-                    and ('only supported' in detail or 'only available' in detail)):
+            websocket_only = ('previous_response_id' in detail and 'websocket' in detail and
+                              ('only supported' in detail or 'only available' in detail))
+            missing_response = _previous_response_unavailable(error, previous_response_id or '')
+            can_replay = bool((prior_input or history) and not use_history and
+                              previous_response_id and history is not None)
+            if can_replay and (websocket_only or missing_response):
+                # WebSocket-only endpoints and expired/missing stored IDs can
+                # continue from the exact local transcript instead. Retry once;
+                # unrelated 400s (tools, model, reasoning) remain user-visible.
                 request.pop('previous_response_id', None)
                 request['input'] = prior_input + current_input
                 history_mode = True

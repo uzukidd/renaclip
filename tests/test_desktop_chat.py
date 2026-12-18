@@ -78,6 +78,49 @@ class RequestTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('previous_response_id', client.responses.create.call_args.kwargs)
         self.assertEqual(client.responses.create.call_args.kwargs['input'][-2]['type'], 'reasoning')
 
+    async def test_missing_previous_id_replays_local_history_and_starts_new_chain(self):
+        error = RuntimeError('stored response missing')
+        error.status_code = 404
+        error.body = {'error': {'param': 'previous_response_id',
+                                'message': 'Response resp_old not found or expired'}}
+        stream = Stream([completed(response_id='resp_new')])
+        client = Mock()
+        client.responses.create = AsyncMock(side_effect=[error, stream])
+        client.close = AsyncMock()
+        history = [{'role': 'user', 'text': 'first question', 'images': [
+                        {'name': 'crop.png', 'data_url': 'data:image/png;base64,YQ=='}]},
+                   {'role': 'assistant', 'text': 'first answer'}]
+        current_image = {'name': 'new.png', 'data_url': 'data:image/png;base64,Yg=='}
+        with patch('openai_client.desktop_chat.get_openai_client', return_value=client):
+            result = await request_chat({'model': 'vision'}, 'follow-up', [current_image],
+                                        'resp_old', history=history)
+        first, retry = [call.kwargs for call in client.responses.create.call_args_list]
+        self.assertEqual(first['previous_response_id'], 'resp_old')
+        self.assertNotIn('previous_response_id', retry)
+        self.assertEqual(retry['store'], True)
+        self.assertEqual([message['role'] for message in retry['input']],
+                         ['user', 'assistant', 'user'])
+        self.assertEqual(retry['input'][0]['content'][1]['image_url'], history[0]['images'][0]['data_url'])
+        self.assertEqual(retry['input'][-1]['content'][1]['image_url'], current_image['data_url'])
+        self.assertTrue(result['use_history'])
+        self.assertEqual(result['response_id'], 'resp_new')
+        self.assertEqual(len(result['replay_input']), 4)
+        self.assertEqual(result['replay_input'][-1]['id'] if 'id' in result['replay_input'][-1] else None, None)
+        self.assertTrue(stream.closed)
+        client.close.assert_awaited_once()
+
+    async def test_invalid_previous_id_error_is_not_retried_without_history(self):
+        error = RuntimeError('response missing')
+        error.status_code = 404
+        error.body = {'error': {'param': 'previous_response_id', 'message': 'Response not found'}}
+        client = Mock()
+        client.responses.create = AsyncMock(side_effect=error)
+        client.close = AsyncMock()
+        with patch('openai_client.desktop_chat.get_openai_client', return_value=client):
+            with self.assertRaises(RuntimeError):
+                await request_chat({}, 'next', [], 'resp_old', history=[])
+        self.assertEqual(client.responses.create.await_count, 1)
+
     async def test_unrelated_400_is_not_retried(self):
         error = RuntimeError('bad tool')
         error.status_code = 400

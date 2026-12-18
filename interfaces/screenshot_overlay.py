@@ -5,6 +5,7 @@ application's AsyncExecutor; the overlay never owns a thread or event loop.
 """
 import base64
 import hashlib
+import logging
 from uuid import uuid4
 from copy import deepcopy
 from urllib.parse import urlsplit
@@ -86,6 +87,19 @@ class AnswerBrowser(QTextBrowser):
         super().setPlainText(text)
 
     def setMarkdown(self, source):
+        # Tokenized Markdown is an intermediate state, never a display state.
+        updates_enabled = self.updatesEnabled()
+        self.setUpdatesEnabled(False)
+        try:
+            self._set_formula_markdown(source)
+        except Exception as error:
+            # Do not log model output or TeX, which can contain private text.
+            logging.warning("Could not format answer (%s); showing original text", type(error).__name__)
+            self.setPlainText(source)
+        finally:
+            self.setUpdatesEnabled(updates_enabled)
+
+    def _set_formula_markdown(self, source):
         self._markdown_source = source
         protected, formulas = protect_formulas(source)
         self.formula_sources.clear()
@@ -94,6 +108,8 @@ class AnswerBrowser(QTextBrowser):
         for formula in formulas:
             cursor = document.find(formula.marker)
             if cursor.isNull():
+                if formula.marker in document.toPlainText():
+                    raise ValueError("Formula marker was not selectable")
                 continue
             if not formula.complete:
                 cursor.insertText(formula.source)
@@ -267,6 +283,10 @@ class ScreenshotOverlay(QWidget):
         self.spinner = QTimer(self)
         self.spinner.setInterval(60)
         self.spinner.timeout.connect(self._spin)
+        self._answer_refresh = QTimer(self)
+        self._answer_refresh.setSingleShot(True)
+        self._answer_refresh.setInterval(60)
+        self._answer_refresh.timeout.connect(self._render_answer)
         self.question_bubble = QWidget(self)
         self.question_bubble.setObjectName("questionBubble")
         qlayout = QVBoxLayout(self.question_bubble)
@@ -368,6 +388,7 @@ class ScreenshotOverlay(QWidget):
             return False
         if self.bounds.contains(point):
             return False
+        self._answer_refresh.stop()
         self._cancel_request()
         self.generation += 1
         self.pending = self.sent = self.editing = False
@@ -506,9 +527,11 @@ class ScreenshotOverlay(QWidget):
             return
         self.answer += text
         if self.answer.strip():
-            self.answer_visible, self.waiting_visible = True, False
-            self._render_answer()
-        self.update()
+            if not self.answer_visible:
+                self.answer_visible, self.waiting_visible = True, False
+                self._render_answer()
+            elif not self._answer_refresh.isActive():
+                self._answer_refresh.start()
 
     def receive_result(self, token, text):
         if token != self.generation or not self.pending:
@@ -551,6 +574,7 @@ class ScreenshotOverlay(QWidget):
         self.update()
 
     def _render_answer(self):
+        self._answer_refresh.stop()
         bar = self.answer_widget.verticalScrollBar()
         old_value, at_bottom = bar.value(), bar.value() >= bar.maximum() - 2
         self.answer_widget.setMarkdown(self.answer)
@@ -785,6 +809,7 @@ class ScreenshotOverlay(QWidget):
 
     def closeEvent(self, event):
         if not self._closed:
+            self._answer_refresh.stop()
             self._closed = True
             self.generation += 1
             self._cancel_request()

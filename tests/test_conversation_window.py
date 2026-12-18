@@ -182,6 +182,24 @@ class ChatWindowTests(unittest.TestCase):
         self.assertGreater(long_bubble.width(), original)
         self.assertLess(short_bubble.width(), medium_bubble.width())
 
+    def test_replayed_history_result_commits_new_response_chain(self):
+        self.window.state['messages'] = [
+            {'role': 'user', 'text': 'old question', 'images': []},
+            {'role': 'assistant', 'text': 'old answer'},
+        ]
+        callbacks = self.send('continue')
+        replay = [{'role': 'user', 'content': [{'type': 'input_text', 'text': 'old question'}]},
+                  {'role': 'assistant', 'content': [{'type': 'output_text', 'text': 'old answer'}]},
+                  {'role': 'user', 'content': [{'type': 'input_text', 'text': 'continue'}]},
+                  {'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': 'continued'}]}]
+        callbacks['on_result']({'text': 'continued', 'response_id': 'resp_fresh',
+                                'replay_input': replay, 'use_history': True})
+        self.assertEqual(self.window.state['previous_response_id'], 'resp_fresh')
+        self.assertTrue(self.window.state['use_history'])
+        self.assertEqual(self.window.state['replay_input'], replay)
+        self.assertEqual(len(self.window.state['messages']), 4)
+        self.assertEqual(self.window.store.load()['previous_response_id'], 'resp_fresh')
+
     def test_failure_and_stop_restore_draft_without_committing(self):
         callbacks = self.send('draft')
         self.window._delta(self.window.generation, 'partial')

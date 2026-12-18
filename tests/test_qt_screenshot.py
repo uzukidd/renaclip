@@ -319,7 +319,8 @@ class ScreenshotTests(unittest.TestCase):
         self.assertEqual(len(browser.formula_sources), 1)
         self.assertIn(r"\begin{bmatrix}", browser.toPlainText())
         self.overlay.receive_delta(token, r"y\\1\end{bmatrix}\]")
-        APP.processEvents()
+        self.assertTrue(self.overlay._answer_refresh.isActive())
+        QTest.qWait(95)
         self.assertEqual(len(browser.formula_sources), 2)
         self.assertNotIn(r"\begin{bmatrix}", browser.toPlainText())
         self.assertTrue(self.overlay.answer_visible)
@@ -327,6 +328,22 @@ class ScreenshotTests(unittest.TestCase):
         self.overlay.receive_result(token, self.overlay.answer)
         self.assertEqual(len(browser.formula_sources), 2)
         self.assertFalse(self.overlay.pending)
+
+    def test_stream_batches_rapid_deltas_and_finishes_without_stale_refresh(self):
+        self.select()
+        self.overlay.send_question('OCR')
+        token = self.overlay.generation
+        browser = self.overlay.answer_widget
+        self.overlay.receive_delta(token, '### OCR')
+        for chunk in ('\n\n1. **Mode:** ', r'\(p(x', r')\)', '\n2. Next'):
+            self.overlay.receive_delta(token, chunk)
+        self.assertEqual(browser.toPlainText(), 'OCR')
+        self.assertTrue(self.overlay._answer_refresh.isActive())
+        self.overlay.receive_result(token, self.overlay.answer)
+        self.assertFalse(self.overlay._answer_refresh.isActive())
+        self.assertIn('Next', browser.toPlainText())
+        self.assertEqual(len(browser.formula_sources), 1)
+        self.assertNotIn('RENACLIPMATH', browser.toPlainText())
 
     def test_reselection_cancel_and_stale_callbacks(self):
         self.select(); self.overlay.send_question("old")
@@ -365,6 +382,7 @@ class ScreenshotTests(unittest.TestCase):
         self.overlay.receive_delta(self.overlay.generation,"short")
         short=self.overlay.answer_bounds.height()
         self.overlay.receive_delta(self.overlay.generation," long text "*1000)
+        QTest.qWait(95)
         self.assertGreater(self.overlay.answer_bounds.height(),short)
         self.assertLessEqual(self.overlay.answer_bounds.height(),560)
         self.assertLessEqual(self.overlay.answer_bounds.bottom(),860)
