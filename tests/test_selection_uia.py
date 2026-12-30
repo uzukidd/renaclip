@@ -189,9 +189,19 @@ class SelectionTests(unittest.TestCase):
 
 
 class SessionTests(unittest.TestCase):
+    def test_windows_smoke_test_fails_for_missing_comtypes_before_opening_ui(self):
+        from interfaces import application
+        with patch.object(sys, 'platform', 'win32'), patch('logging.basicConfig'), \
+                patch.object(selection, 'comtypes', None), \
+                patch.object(application, 'QApplication') as app, self.assertLogs(level='ERROR') as log:
+            self.assertEqual(application.run(['--smoke-test', '--hidden']), 1)
+        app.assert_not_called()
+        app.instance.assert_not_called()
+        self.assertIn('comtypes is unavailable', '\n'.join(log.output))
+
     def test_unavailable_client_still_releases_apartment(self):
         with patch.object(sys, 'platform', 'win32'), patch.object(selection, '_init_mta') as init, \
-                patch.object(selection, '_create_client', side_effect=OSError):
+                patch.object(selection, '_create_client', side_effect=OSError), self.assertLogs(level='ERROR'):
             with self.assertRaisesRegex(RuntimeError, 'caller'):
                 with selection.uia_session() as ready, selection.uia_session() as nested:
                     self.assertIs(ready, False)

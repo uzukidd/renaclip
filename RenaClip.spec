@@ -1,4 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
+import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
@@ -7,8 +8,9 @@ datas = [(str(root / 'assets' / name), 'assets')
          for name in ('renaclip_icon.ico', 'renaclip_icon.png', 'renaclip_logo.png')]
 datas += [(str(root / 'interfaces' / 'qml'), 'interfaces/qml')]
 datas += [(str(root / 'interfaces' / 'math_assets'), 'interfaces/math_assets')]
-for package in ('certifi', 'gemini_webapi'):
-    datas += collect_data_files(package)
+datas += collect_data_files('certifi')
+# Gemini may write account-specific session caches inside its package directory.
+datas += collect_data_files('gemini_webapi', excludes=['utils/temp', '**/.cached*'])
 for package in ('openai', 'gemini-webapi', 'browser-cookie3'):
     datas += copy_metadata(package)
 a = Analysis(
@@ -22,6 +24,12 @@ a = Analysis(
               'scipy', 'torch', 'IPython', 'pytest'],
     noarchive=False,
 )
+if sys.platform == 'win32':
+    missing = {'comtypes', 'comtypes.client'} - {name for name, _, _ in a.pure}
+    if missing:
+        raise SystemExit('RenaBar requires ' + ', '.join(sorted(missing)) +
+                         '. Install requirements.txt in the build environment and rebuild with --clean.')
+
 # QtQml hooks collect every installed QML plugin; this app never imports WebEngine.
 a.binaries = [entry for entry in a.binaries if 'webengine' not in entry[0].lower()]
 a.datas = [entry for entry in a.datas if 'webengine' not in entry[0].lower()]

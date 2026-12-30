@@ -340,6 +340,18 @@ def run(argv=None):
     args = parser.parse_args(argv)
     logging.basicConfig(filename=str(DATA_DIR / "renaclip.log"), level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s", encoding="utf-8")
+    if args.smoke_test and sys.platform == 'win32':
+        # Validate the frozen COM bindings on a worker without monitoring the desktop.
+        from concurrent.futures import ThreadPoolExecutor
+        from interfaces.selection_uia import uia_session
+
+        def check_uia():
+            with uia_session() as ready:
+                return ready
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            if not pool.submit(check_uia).result():
+                return 1
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("RenaClip")
     app.setWindowIcon(QIcon(str(TRAY_ICON_PATH)))

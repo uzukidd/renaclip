@@ -4,10 +4,22 @@ from ctypes import wintypes
 from contextlib import contextmanager
 from enum import Enum, auto
 from functools import cache
+import logging
 import math
 import os
 import sys
 import threading
+
+
+# Both the toolbar and the startup self-test import this module on the UI
+# thread before spawning a worker. comtypes initializes the importing thread
+# and registers CoUninitialize at process exit, which runs on the main thread.
+comtypes = None
+if sys.platform == 'win32':
+    try:
+        import comtypes
+    except Exception:
+        logging.exception('RenaBar: could not load comtypes on the UI thread')
 
 
 _MAX_TEXT = 16_000
@@ -30,20 +42,9 @@ def _user32():
 
 
 def _init_mta():
-    # The first import itself calls CoInitializeEx; count it exactly once.
-    if 'comtypes' in sys.modules:
-        import comtypes
-        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
-    else:
-        previous = vars(sys).get('coinit_flags')
-        sys.coinit_flags = 0  # COINIT_MULTITHREADED
-        try:
-            import comtypes
-        finally:
-            if previous is None:
-                del sys.coinit_flags
-            else:
-                sys.coinit_flags = previous
+    if comtypes is None:
+        raise RuntimeError('comtypes is unavailable')
+    comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
     return comtypes
 
 
@@ -82,7 +83,7 @@ def uia_session():
                     com = _init_mta()
                     _local.client = _create_client()
             except Exception:
-                pass  # No UIA, incompatible apartment or unregistered provider.
+                logging.exception('RenaBar: Windows UI Automation initialization failed')
         yield _local.client is not None
     finally:
         del _local.client  # Release COM pointers before tearing down the apartment.
