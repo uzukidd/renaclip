@@ -227,6 +227,21 @@ class ConversationWindow(QWidget):
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
+        self._selection_quote = ''
+        self.quote_panel = QWidget(self)
+        quote_row = QHBoxLayout(self.quote_panel)
+        quote_row.setContentsMargins(8, 0, 0, 0)
+        self.quote_label = QLabel(self.quote_panel)
+        self.quote_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.quote_label.setMinimumWidth(0)
+        self.quote_label.setStyleSheet(f'color:{theme.ACCENT_LIGHT};')
+        quote_row.addWidget(self.quote_label, 1)
+        remove_quote = QPushButton('×', self.quote_panel)
+        remove_quote.setToolTip('Remove selected text')
+        remove_quote.clicked.connect(lambda: self.quote_selection(''))
+        quote_row.addWidget(remove_quote)
+        layout.addWidget(self.quote_panel)
+        self.quote_panel.hide()
         self.attachment_label = QLabel('', self)
         self.attachment_label.setTextFormat(Qt.TextFormat.PlainText)
         self.attachment_label.setWordWrap(True)
@@ -624,6 +639,16 @@ class ConversationWindow(QWidget):
             self.attachment_layout.insertWidget(self.attachment_layout.count() - 1, thumbnail)
         self.attachment_strip.setVisible(bool(self.attachments))
 
+    def quote_selection(self, text):
+        # Keep the preview in memory only until the user explicitly sends it.
+        self._selection_quote = text
+        preview = ' '.join(text.split())
+        self.quote_label.setText(self.quote_label.fontMetrics().elidedText(
+            '❝  ' + preview, Qt.TextElideMode.ElideRight, max(100, self.width() - 112)) if text else '')
+        self.quote_panel.setVisible(bool(text))
+        if self.input.isEnabled():
+            self.input.setFocus()
+
     def send_message(self):
         if self.pending or self.disposed or not self.providers:
             return False
@@ -631,6 +656,9 @@ class ConversationWindow(QWidget):
             self.status_label.setText('Clear the unreadable history before starting a new conversation.')
             return False
         text = self.input.toPlainText().strip()
+        if self._selection_quote:
+            quote = '\n'.join('> ' + line for line in self._selection_quote.splitlines())
+            text = f'{quote}\n\n{text}' if text else quote
         if not text and not self.attachments:
             return False
         provider = deepcopy(self.providers[self.provider_combo.currentIndex()])
@@ -660,6 +688,7 @@ class ConversationWindow(QWidget):
         self._set_pending(True)
         self.status_label.setText('Generating…')
         self.input.clear()
+        self.quote_selection('')
         self.remove_images()
         self._save()
         self._scroll_to_bottom()
@@ -809,6 +838,7 @@ class ConversationWindow(QWidget):
         self._turn = None
         self._partial = ''
         self.input.clear()
+        self.quote_selection('')
         self.remove_images()
         if hasattr(self, '_reply_browser'):
             del self._reply_browser

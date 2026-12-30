@@ -174,6 +174,22 @@ class MaterialBridgeTests(unittest.TestCase):
         self.assertEqual(self.disk()["settings"]["OPENAI_ACTIVE_PROVIDER"], "B")
         self.assertEqual(len(self.disk()["settings"]["OPENAI_PROVIDERS"]), 1)
 
+    def test_selection_toolbar_requires_explicit_opt_in(self):
+        from backend import RenaClipApp
+
+        self.assertIs(self.bridge.beginSettings()['SELECTION_TOOLBAR_ENABLED'], False)
+        self.assertIs(RenaClipApp.load_config(self.path).selection_toolbar_enabled, False)
+        self.assertIs(RenaClipApp.load_config(self.path).selection_clipboard_compatibility, False)
+        settings = {'SELECTION_TOOLBAR_ENABLED': True, 'SELECTION_CLIPBOARD_COMPATIBILITY': True}
+        self.bridge.updateSettingsDraft(settings)
+        self.bridge.cancelSettings()
+        self.assertIs(self.bridge.beginSettings()['SELECTION_TOOLBAR_ENABLED'], False)
+        self.assertIs(self.bridge.settingsDraft['SELECTION_CLIPBOARD_COMPATIBILITY'], False)
+        self.bridge.updateSettingsDraft(settings)
+        self.assertTrue(self.bridge.saveSettings())
+        self.assertIs(RenaClipApp.load_config(self.path).selection_toolbar_enabled, True)
+        self.assertIs(RenaClipApp.load_config(self.path).selection_clipboard_compatibility, True)
+
     def test_settings_save_all_fields_validation_and_unknown_key_guard(self):
         self.bridge.beginSettings()
         fields = {"BACKEND": "gemini", "HOTKEY_MODIFIER": "ctrl+alt",

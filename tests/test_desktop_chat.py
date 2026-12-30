@@ -109,6 +109,27 @@ class RequestTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(stream.closed)
         client.close.assert_awaited_once()
 
+    async def test_http_account_restriction_replays_history_without_openai_account(self):
+        error = RuntimeError('provider restriction')
+        error.status_code = 400
+        error.body = {'error': {'param': 'previous_response_id',
+                                'message': 'previous_response_id requires an OpenAI API-key account for HTTP requests'}}
+        client = Mock()
+        client.responses.create = AsyncMock(side_effect=[error, Stream([completed(response_id='resp_fresh')])])
+        client.close = AsyncMock()
+        history = [{'role': 'user', 'text': 'Earlier question', 'images': []},
+                   {'role': 'assistant', 'text': 'Earlier answer'}]
+        with patch('openai_client.desktop_chat.get_openai_client', return_value=client):
+            result = await request_chat({}, 'Continue', [], 'resp_old', history=history)
+        first, retry = [call.kwargs for call in client.responses.create.call_args_list]
+        self.assertEqual(first['previous_response_id'], 'resp_old')
+        self.assertNotIn('previous_response_id', retry)
+        self.assertEqual(retry['input'][0]['content'][0]['text'], 'Earlier question')
+        self.assertEqual(retry['input'][1]['content'][0]['text'], 'Earlier answer')
+        self.assertEqual(retry['input'][2]['content'][0]['text'], 'Continue')
+        self.assertTrue(result['use_history'])
+        self.assertEqual(result['response_id'], 'resp_fresh')
+
     async def test_invalid_previous_id_error_is_not_retried_without_history(self):
         error = RuntimeError('response missing')
         error.status_code = 404

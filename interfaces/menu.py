@@ -197,6 +197,19 @@ class SettingsDialog(QDialog):
         self.hotkey_combo = _combo(VALID_MODIFIERS, self.draft.get("HOTKEY_MODIFIER", "ctrl"))
         self.continuous_chat_checkbox = QCheckBox("RenaChat (Hotkey + 9)")
         self.continuous_chat_checkbox.setChecked(self.draft.get("CONTINUOUS_CHAT_ENABLED", True) is True)
+        self.selection_toolbar_checkbox = QCheckBox("RenaBar (selection toolbar)")
+        self.selection_toolbar_checkbox.setChecked(self.draft.get("SELECTION_TOOLBAR_ENABLED") is True)
+        self.selection_toolbar_checkbox.setToolTip(
+            "On Windows, RenaBar automatically reads selected text but only uses it when you click an action."
+        )
+        self.clipboard_compatibility = QCheckBox("Clipboard compatibility mode")
+        self.clipboard_compatibility.setChecked(self.draft.get("SELECTION_CLIPBOARD_COMPATIBILITY") is True)
+        self.clipboard_compatibility.setEnabled(self.selection_toolbar_checkbox.isChecked())
+        self.selection_toolbar_checkbox.toggled.connect(self.clipboard_compatibility.setEnabled)
+        self.clipboard_compatibility.setToolTip(
+            "After selecting text, press Ctrl+C within 3 seconds. Allows clipboard text "
+            "from apps that do not identify the source. Check the content before using a skill."
+        )
         self.screenshot_checkbox = QCheckBox("Screenshot Q&A (Hotkey + 0)")
         self.screenshot_checkbox.setChecked(bool(self.draft.get("SCREENSHOT_QA_ENABLED")))
         self.screenshot_web_search_checkbox = QCheckBox("Screenshot web search")
@@ -206,6 +219,8 @@ class SettingsDialog(QDialog):
         form.addRow("Backend", self.backend_combo)
         form.addRow("Hotkey modifier", self.hotkey_combo)
         form.addRow(self.continuous_chat_checkbox)
+        form.addRow(self.selection_toolbar_checkbox)
+        form.addRow(self.clipboard_compatibility)
         form.addRow(self.screenshot_checkbox)
         form.addRow(self.screenshot_web_search_checkbox)
         body.addLayout(form)
@@ -309,6 +324,8 @@ class SettingsDialog(QDialog):
         self.draft.update({
             "BACKEND": self.backend_combo.currentText(), "HOTKEY_MODIFIER": self.hotkey_combo.currentText(),
             "CONTINUOUS_CHAT_ENABLED": self.continuous_chat_checkbox.isChecked(),
+            "SELECTION_TOOLBAR_ENABLED": self.selection_toolbar_checkbox.isChecked(),
+            "SELECTION_CLIPBOARD_COMPATIBILITY": self.clipboard_compatibility.isChecked(),
             "SCREENSHOT_QA_ENABLED": self.screenshot_checkbox.isChecked(),
             "SCREENSHOT_QA_WEB_SEARCH": self.screenshot_web_search_checkbox.isChecked(),
             "GEMINI_PSID": self.psid_field.text().strip(), "GEMINI_PSIDTS": self.psidts_field.text().strip(),

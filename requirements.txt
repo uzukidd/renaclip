@@ -11,3 +11,5 @@ requests
 # Clipboard and global shortcuts
 pyperclip>=1.8.0
 keyboard>=0.13.0
+# Native Windows UI Automation (selection worker)
+comtypes>=1.5.1,<2; sys_platform == "win32"

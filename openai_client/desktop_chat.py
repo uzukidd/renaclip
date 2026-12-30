@@ -157,7 +157,12 @@ def _previous_response_unavailable(error: Exception, response_id: str) -> bool:
         "not found", "expired", "does not exist", "no longer exists",
         "invalid response id", "unknown response id", "not available", "unavailable",
     ))
-    return mentions_id and unavailable
+    http_account_restriction = (
+        "http" in message and "account" in message and
+        ("api-key" in message or "api key" in message) and
+        any(term in message for term in ("requires", "require", "only", "supported"))
+    )
+    return mentions_id and (unavailable or http_account_restriction)
 
 
 def _final_text(response: Any) -> str:

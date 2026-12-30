@@ -136,6 +136,7 @@ class MaterialBridge(QObject):
         if self._draft is None:
             return
         allowed = ('START_WITH_WINDOWS','BACKEND','HOTKEY_MODIFIER','CONTINUOUS_CHAT_ENABLED','SCREENSHOT_QA_ENABLED','SCREENSHOT_QA_WEB_SEARCH',
+                   'SELECTION_TOOLBAR_ENABLED','SELECTION_CLIPBOARD_COMPATIBILITY',
                    'GEMINI_PSID','GEMINI_PSIDTS','GEMINI_PROXY','GEMINI_MODEL',
                    'GEMINI_COOKIE_BROWSER','GEMINI_USE_BROWSER_COOKIE')
         for key in allowed:

@@ -42,6 +42,8 @@ ApplicationWindow {
         var s = bridge.beginSettings()
         hotkeyField.currentIndex = Math.max(0, hotkeyField.model.indexOf(text(s.HOTKEY_MODIFIER) || "ctrl"))
         startupToggle.checked = !!s.START_WITH_WINDOWS
+        selectionToolbarToggle.checked = s.SELECTION_TOOLBAR_ENABLED === true
+        clipboardCompatibility.checked = s.SELECTION_CLIPBOARD_COMPATIBILITY === true
         continuousChatToggle.checked = s.CONTINUOUS_CHAT_ENABLED !== false
         screenshotToggle.checked = !!s.SCREENSHOT_QA_ENABLED; searchToggle.checked = !!s.SCREENSHOT_QA_WEB_SEARCH
         draftBackend = text(s.BACKEND) || "openai"
@@ -295,6 +297,8 @@ ApplicationWindow {
             root.localError = ""
             bridge.updateSettingsDraft({START_WITH_WINDOWS:startupToggle.checked, HOTKEY_MODIFIER:hotkeyField.currentText, BACKEND:root.draftBackend,
                 CONTINUOUS_CHAT_ENABLED:continuousChatToggle.checked, SCREENSHOT_QA_ENABLED:screenshotToggle.checked, SCREENSHOT_QA_WEB_SEARCH:searchToggle.checked,
+                SELECTION_TOOLBAR_ENABLED:selectionToolbarToggle.checked,
+                SELECTION_CLIPBOARD_COMPATIBILITY:clipboardCompatibility.checked,
                 GEMINI_PSID:psid.text, GEMINI_PSIDTS:psidts.text, GEMINI_PROXY:proxyField.text,
                 GEMINI_USE_BROWSER_COOKIE:browserCookie.checked, GEMINI_COOKIE_BROWSER:browserField.currentText,
                 GEMINI_MODEL:geminiModel.currentText})
@@ -311,6 +315,12 @@ ApplicationWindow {
                 SelectField { id: hotkeyField; objectName: "hotkeyModifier"; Layout.fillWidth: true; label: "Hotkey modifier"; model: ["ctrl", "ctrl+shift", "ctrl+alt", "ctrl+shift+alt"] }
                 Rule {}
                 CheckBox { id: continuousChatToggle; objectName: "continuousChatEnabled"; implicitHeight: 34; text: "RenaChat (Hotkey + 9)" }
+                Rule {}
+                CheckBox { id: selectionToolbarToggle; objectName: "selectionToolbarEnabled"; implicitHeight: 34; text: "RenaBar (selection toolbar)" }
+                Label { text: "On Windows, RenaBar automatically reads selected text but only uses it when you click an action."; font.pixelSize: 11; color: paletteTokens.muted; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                CheckBox { id: clipboardCompatibility; objectName: "selectionClipboardCompatibility"; implicitHeight: 34; Layout.leftMargin: 24; text: "Clipboard compatibility mode"; enabled: selectionToolbarToggle.checked }
+                Label { visible: selectionToolbarToggle.checked; Layout.leftMargin: 24; Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: 11; color: paletteTokens.muted
+                    text: "Press Ctrl+C within 3 seconds of selecting text. Allows copies with no identifiable owner. Clicking a skill sends the clipboard text to your model." }
                 Rule {}
                 Label { text: "Screenshot QA"; font.weight: Font.DemiBold }
                 CheckBox { id: screenshotToggle; objectName: "screenshotEnabled"; implicitHeight: 34; text: "Screenshot Q&A (Hotkey + 0)" }

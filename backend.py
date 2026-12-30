@@ -37,6 +37,8 @@ class RenaClipApp:
     screenshot_qa_enabled: bool = False
     screenshot_qa_web_search: bool = False
     openai_reasoning_effort: str = "default"
+    selection_toolbar_enabled: bool = False
+    selection_clipboard_compatibility: bool = False
 
     @classmethod
     def load_config(cls, path: str | Path, arg_gems: list[str] | None = None) -> "RenaClipApp":
@@ -100,6 +102,8 @@ class RenaClipApp:
             gemini_cookie_browser=gemini_cookie_browser,
             gemini_use_browser_cookie=gemini_use_browser_cookie,
             continuous_chat_enabled=settings.get("CONTINUOUS_CHAT_ENABLED", True) is True,
+            selection_toolbar_enabled=settings.get("SELECTION_TOOLBAR_ENABLED") is True,
+            selection_clipboard_compatibility=settings.get("SELECTION_CLIPBOARD_COMPATIBILITY") is True,
             screenshot_qa_enabled=settings.get("SCREENSHOT_QA_ENABLED", False) is True,
             screenshot_qa_web_search=settings.get("SCREENSHOT_QA_WEB_SEARCH", False) is True,
             openai_reasoning_effort=normalize_reasoning_effort(settings.get("OPENAI_REASONING_EFFORT")),

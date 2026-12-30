@@ -31,6 +31,7 @@ class Runtime(QObject):
         self.window = MainWindow(executor=self.executor)
         self.screenshot = ScreenshotQAController(self.executor, self)
         self.chat_window = None
+        self.selection_controller = None
         self.handles = []
         self.skill_popups = set()
         self._popup_requests = {}
@@ -95,6 +96,7 @@ class Runtime(QObject):
         self.chat_action.setEnabled(self.state.continuous_chat_enabled)
         if not self.state.continuous_chat_enabled and self.chat_window is not None:
             self.chat_window.hide()
+        self._configure_selection_toolbar()
         signature = (self.state.hotkey_modifier, self.state.screenshot_qa_enabled,
                      self.state.continuous_chat_enabled)
         if signature != self.signature and self.hooks_enabled:
@@ -113,6 +115,34 @@ class Runtime(QObject):
                 self.notify("RenaClip", "Could not register shortcuts. Check keyboard permissions.")
             else:
                 self.signature = signature
+
+    def _configure_selection_toolbar(self):
+        enabled = (self.hooks_enabled and not self.closed and sys.platform == 'win32'
+                   and self.state.selection_toolbar_enabled)
+        if not enabled:
+            if self.selection_controller is not None:
+                self.selection_controller.close()
+                self.selection_controller = None
+            return
+        if self.selection_controller is None:
+            from interfaces.selection_toolbar import SelectionController
+            self.selection_controller = SelectionController(self)
+            self.selection_controller.action.connect(self._selection_action)
+            self.selection_controller.unavailable.connect(
+                lambda: self.notify('RenaBar', 'Windows UI Automation is unavailable. Check the installation.'))
+        self.selection_controller.configure(self.state.specs, self.state.continuous_chat_enabled,
+                                            clipboard_compatibility=self.state.selection_clipboard_compatibility)
+
+    def _selection_action(self, action, index, text):
+        if self.closed or not self.state.selection_toolbar_enabled or not text.strip():
+            return
+        if action == 'copy':
+            self.set_clipboard(text)
+        elif action == 'chat' and self.state.continuous_chat_enabled:
+            self.run_chat()
+            self.chat_window.quote_selection(text)
+        elif action == 'skill':
+            self.run_skill(index, selection=text)
 
     def run_screenshot(self):
         if not self.state.screenshot_qa_enabled or self.closed:
@@ -154,18 +184,18 @@ class Runtime(QObject):
             self.chat_window.move(target)
         self.chat_window.show_chat()
 
-    def run_skill(self, index):
+    def run_skill(self, index, *, selection=None):
         if self.closed or not 0 <= index < min(8, len(self.state.specs)):
             return
-        # Clipboard access stays on the Qt UI thread, including under async callbacks.
-        text = self.app.clipboard().text()
+        # RenaBar passes the verified selection, never the previous clipboard.
+        text = self.app.clipboard().text() if selection is None else selection
         if not text.strip():
             self.notify("RenaClip", "Clipboard is empty.")
             return
         from copy import deepcopy
         state = deepcopy(self.state)
         spec = state.specs[index]
-        if spec.get('popup_mode', False):
+        if selection is not None or spec.get('popup_mode', False):
             from interfaces.skill_popup import SkillPopup
             popup = SkillPopup(spec['name'], QCursor.pos())
             self.skill_popups.add(popup)
@@ -284,6 +314,7 @@ class Runtime(QObject):
             return
         self.closed = True
         self.timer.stop()
+        self._configure_selection_toolbar()
         self.screenshot.close()
         if self.chat_window is not None:
             self.chat_window.shutdown()
