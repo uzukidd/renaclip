@@ -86,7 +86,7 @@ class ToolbarTests(unittest.TestCase):
             clipboard.return_value.text.return_value = 'manually copied text'
             self.respond(SelectionMiss.NO_PATTERN)
             self.assertTrue(self.controller.bar.isVisible())
-            self.assertFalse(self.controller.bar.copy.isEnabled())
+            self.assertFalse(self.controller.bar.copy.isVisible())
             clipboard.assert_not_called()
             self.controller.bar.chat.click()
             self.action.assert_called_once_with('chat', -1, 'manually copied text')
@@ -134,7 +134,7 @@ class ToolbarTests(unittest.TestCase):
             self.pointer.clipboard_version.return_value = 12
             self.controller._tick()
             self.assertTrue(self.controller.bar.isVisible())
-            self.assertEqual(self.controller.bar.copy.text(), 'Clipboard')
+            self.assertFalse(self.controller.bar.copy.isVisible())
             clipboard.assert_not_called()
             clipboard.return_value.text.return_value = 'user copy'
             self.controller.bar.chat.click()
@@ -194,6 +194,79 @@ class ToolbarTests(unittest.TestCase):
         self.assertIsNone(self.controller.target)
         self.assertFalse(self.controller.bar.isVisible())
         self.action.assert_not_called()
+
+    def test_copied_toolbar_omits_copy_slot_and_restores_it_on_selection(self):
+        bar = self.controller.bar
+        bar.present(QPoint(300, 200), ['Short'], True, copied=True)
+        APP.processEvents()
+        copied_width = bar.width()
+        self.assertFalse(bar.copy.isVisible())
+        bar.hide()
+        bar.present(QPoint(300, 200), ['Short'], True)
+        APP.processEvents()
+        self.assertTrue(bar.copy.isVisible())
+        self.assertEqual(bar.copy.text(), 'Copy')
+        self.assertGreaterEqual(bar.width() - copied_width, bar.copy.width())
+
+    def test_more_cancels_only_this_popup_timeout(self):
+        bar = self.controller.bar
+        with patch('interfaces.selection_toolbar.monotonic', return_value=100) as clock:
+            self.select()
+            QTest.mouseClick(bar.more, Qt.MouseButton.LeftButton)
+            clock.return_value = 160
+            self.controller._tick()
+            self.assertTrue(bar.skills[2].isVisible())
+            self.action.assert_not_called()
+            self.gesture((150, 100))
+            self.assertFalse(bar.isVisible())
+            self.select()
+            clock.return_value = 171
+            self.controller._tick()
+            self.assertFalse(bar.isVisible())
+            self.assertIsNone(self.controller.selected)
+
+    def test_panel_press_keeps_open_but_escape_still_dismisses(self):
+        self.select()
+        bar = self.controller.bar
+        deadline = self.controller.expires
+        QTest.mouseClick(bar.row.parentWidget(), Qt.MouseButton.LeftButton, pos=QPoint(3, 3))
+        with patch('interfaces.selection_toolbar.monotonic', return_value=deadline + 60):
+            self.controller._tick()
+            self.assertTrue(bar.isVisible())
+            self.keys.add(0x1B)
+            self.controller._tick()
+            self.assertFalse(bar.isVisible())
+
+    def test_more_keeps_manual_copy_usable_but_not_if_clipboard_changes(self):
+        for changed in (False, True):
+            with self.subTest(changed=changed), patch('interfaces.selection_toolbar.QApplication.clipboard') as cb:
+                self.keys.clear()
+                self.action.reset_mock()
+                self.pointer.clipboard_version.return_value = 5
+                self.pointer.owns_copy.return_value = True
+                self.gesture()
+                self.controller.delay.stop()
+                self.controller._query()
+                self.keys.update((0x11, 0x43))
+                self.pointer.clipboard_version.return_value = 6
+                self.respond(SelectionMiss.NO_PATTERN)
+                bar = self.controller.bar
+                deadline = self.controller.expires
+                bar.more.click()
+                with patch('interfaces.selection_toolbar.monotonic', return_value=deadline + 60):
+                    self.controller._tick()
+                    self.assertTrue(bar.skills[2].isVisible())
+                    cb.assert_not_called()
+                    if changed:
+                        self.pointer.clipboard_version.return_value = 7
+                        self.controller._tick()
+                        self.assertFalse(bar.isVisible())
+                        cb.assert_not_called()
+                        self.action.assert_not_called()
+                    else:
+                        cb.return_value.text.return_value = 'sample'
+                        bar.skills[2].click()
+                        self.action.assert_called_once_with('skill', 2, 'sample')
 
     def test_toolbar_uses_current_labels_and_shrinks_on_reopen(self):
         bar = self.controller.bar

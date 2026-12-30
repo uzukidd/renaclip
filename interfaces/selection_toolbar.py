@@ -126,6 +126,7 @@ class SelectionWorker:
 
 
 class SelectionToolbar(QWidget):
+    interacted = Signal()
     chosen = Signal(str, int)
 
     def __init__(self):
@@ -154,6 +155,7 @@ class SelectionToolbar(QWidget):
         self.chat = self._button('Ask RenaChat', 'chat')
         self.chat.setObjectName('askChat')
         self.copy = self._button('Copy', 'copy')
+        self.copy.setToolTip('Copy selection')
         self.skills = [self._button('', 'skill', index) for index in range(8)]
         self.more = self._button('···', 'more')
         self.more.setToolTip('More skills')
@@ -165,19 +167,24 @@ class SelectionToolbar(QWidget):
         button = QPushButton(label, self)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        button.pressed.connect(self.interacted)
         button.clicked.connect(lambda: self._next_page() if action == 'more' else self.chosen.emit(action, index))
         self.row.addWidget(button)
         self.buttons.append(button)
         return button
+
+    def mousePressEvent(self, event):
+        # Presses in the panel margins and between buttons bubble up here.
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.interacted.emit()
+        super().mousePressEvent(event)
 
     def _next_page(self):
         self.page = (self.page + 1) % ((len(self.names) + 1) // 2)
         self._place()
 
     def present(self, anchor, names, chat_enabled, *, copied=False):
-        self.copy.setText('Clipboard' if copied else 'Copy')
-        self.copy.setToolTip('Use the text just copied with Ctrl+C' if copied else 'Copy selection')
-        self.copy.setEnabled(not copied)
+        self.copy.setVisible(not copied)
         self.anchor = QPoint(anchor)
         self.names = names[:8]
         self.page = 0
@@ -237,6 +244,7 @@ class SelectionController(QObject):
         self.pointer = pointer or WindowsPointer()
         self.worker = worker or SelectionWorker()
         self.bar = SelectionToolbar()
+        self.bar.interacted.connect(self._keep_open)
         self.bar.chosen.connect(self._choose)
         self.token = 0
         self.target = None
@@ -267,6 +275,11 @@ class SelectionController(QObject):
         self.clipboard_compatibility = clipboard_compatibility is True
         self.skills = [str(spec['name']) for spec in skills[:8]]
         self.chat_enabled = chat_enabled
+
+    def _keep_open(self):
+        # Only the visible popup may outlive its deadline, not UIA verification.
+        if self.target and self.bar.isVisible() and monotonic() < self.expires:
+            self.expires = float('inf')
 
     def _dismiss(self):
         self.token += 1
